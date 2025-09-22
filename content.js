@@ -175,75 +175,205 @@
 // Function to update the element directly
 function updateElementDirectly(element, username, displayName) {
   let changed = false;
-  if (element.tagName === 'H3' && element.classList.contains('slicer-items-module__title--EMqA1')) {
+  // For text elements (h3, span, etc.), update text nodes
+  if (element.tagName === 'H3' || element.tagName === 'SPAN' || element.tagName === 'DIV') {
     // updateTextNodes returns true if it made a change
     changed = updateTextNodes(element, username, displayName);
-  } else if (element.tagName === 'IMG' && element.dataset.testid === 'github-avatar') {
-    if (element.alt === displayName) return false; // Already updated
-    element.alt = displayName;
-    changed = true;
-  } else if (element.tagName === 'SPAN' && element.hasAttribute('aria-label')) {
-    if (element.getAttribute('aria-label') === displayName) return false; // Already updated
-    element.setAttribute('aria-label', displayName);
-    changed = true;
+  }
+  // For images, update the alt attribute
+  if (element.tagName === 'IMG') {
+    if (element.alt === username || element.alt === `@${username}`) {
+      element.alt = displayName;
+      changed = true;
+    }
+  }
+  // For elements with aria-label
+  if (element.hasAttribute('aria-label')) {
+    const ariaLabel = element.getAttribute('aria-label');
+    if (ariaLabel === username || ariaLabel === `@${username}`) {
+      element.setAttribute('aria-label', displayName);
+      changed = true;
+    }
   }
   return changed;
 }
 
-// Function to process project elements
+// Function to process project elements using avatar images as anchors
 function processProjectElements(root) {
   if (!(root instanceof Element)) return; // Ensure root is an Element
 
-  const h3Selector = 'h3.slicer-items-module__title--EMqA1';
-  const imgSelector = 'img[data-testid="github-avatar"][alt]';
-  const spanSelector = 'span[aria-label]';
-
-  let elementsToProcess = [];
-
-  // Check if root itself matches any of the selectors
-  if (root.matches(h3Selector) || root.matches(imgSelector) || root.matches(spanSelector)) {
-    elementsToProcess.push(root);
-  }
-
-  // Add descendants
-  elementsToProcess.push(...Array.from(root.querySelectorAll(`${h3Selector}, ${imgSelector}, ${spanSelector}`)));
-
-  // Deduplication is not strictly necessary due to PROCESSED_MARKER, but can be done with a Set if preferred for cleanliness.
-  // elementsToProcess = Array.from(new Set(elementsToProcess));
-
-  elementsToProcess.forEach(element => {
-    if (element.hasAttribute(PROCESSED_MARKER)) return;
-    let username;
-    if (element.matches(h3Selector)) {
-      username = element.textContent.trim();
-    } else if (element.matches(imgSelector)) {
-      username = element.alt.trim();
-      // Remove "@" prefix if present in alt attribute
-      if (username.startsWith('@')) {
-        username = username.substring(1);
-      }
-    } else if (element.matches(spanSelector)) {
-      username = element.getAttribute('aria-label').trim();
+  // Find all avatar images - these are our anchors for finding usernames
+  // Using multiple possible selectors for compatibility
+  const avatarSelectors = [
+    'img[data-testid="github-avatar"]',
+    'img[data-component="Avatar"]',
+    'img.Avatar',
+    'img.avatar',
+    'img[alt]:is([src*="avatars.githubusercontent.com"], [src*="/avatars/"])'
+  ];
+  
+  let avatarImages = [];
+  
+  // Check if root itself is an avatar
+  avatarSelectors.forEach(selector => {
+    if (root.matches && root.matches(selector)) {
+      avatarImages.push(root);
     }
-
-    // Ignore invalid usernames
-    if (!username || username === "No Assignees" || username === "") {
+  });
+  
+  // Find all avatar images in descendants
+  avatarSelectors.forEach(selector => {
+    avatarImages.push(...Array.from(root.querySelectorAll(selector)));
+  });
+  
+  // Deduplicate
+  avatarImages = Array.from(new Set(avatarImages));
+  
+  avatarImages.forEach(img => {
+    // Skip if already processed
+    if (img.hasAttribute(PROCESSED_MARKER)) return;
+    
+    // Get username from the alt attribute
+    let username = img.alt ? img.alt.trim() : '';
+    
+    // Skip invalid usernames
+    if (!username || username === '' || username === 'Copilot' || username.includes('[bot]')) {
       return;
     }
-
-    if (displayNames[username]) {
-      const updated = updateElementDirectly(element, username, displayNames[username]);
-      if (updated) {
-        element.setAttribute(PROCESSED_MARKER, 'true');
-      }
-    } else {
-      registerElement(username, () => {
-        const updated = updateElementDirectly(element, username, displayNames[username]);
-        if (updated) {
-          element.setAttribute(PROCESSED_MARKER, 'true');
+    
+    // Remove @ prefix if present
+    if (username.startsWith('@')) {
+      username = username.substring(1);
+    }
+    
+    // Find the container element that includes both the avatar and the username text
+    // Walk up the DOM tree to find a reasonable container
+    let container = img.parentElement;
+    let maxLevels = 5; // Don't go too far up
+    let level = 0;
+    
+    while (container && level < maxLevels) {
+      // Look for a container that seems to contain the user info
+      // Check if this container has text content that includes the username
+      const textElements = container.querySelectorAll('h1, h2, h3, h4, h5, h6, span, div');
+      let foundUsernameElement = null;
+      
+      for (const elem of textElements) {
+        // Check if this element contains just the username (not as part of larger text)
+        const text = elem.textContent.trim();
+        if (text === username || text === `@${username}`) {
+          foundUsernameElement = elem;
+          break;
         }
-      });
-      fetchDisplayName(username);
+      }
+      
+      if (foundUsernameElement) {
+        // We found the username element near the avatar
+        // Now process both the avatar and the username element
+        
+        // Process the avatar
+        if (displayNames[username]) {
+          img.alt = displayNames[username];
+          img.setAttribute(PROCESSED_MARKER, 'true');
+        } else {
+          registerElement(username, (displayName) => {
+            img.alt = displayName;
+            img.setAttribute(PROCESSED_MARKER, 'true');
+          });
+        }
+        
+        // Process the username text element
+        if (!foundUsernameElement.hasAttribute(PROCESSED_MARKER)) {
+          if (displayNames[username]) {
+            const updated = updateElementDirectly(foundUsernameElement, username, displayNames[username]);
+            if (updated) {
+              foundUsernameElement.setAttribute(PROCESSED_MARKER, 'true');
+            }
+          } else {
+            registerElement(username, () => {
+              const updated = updateElementDirectly(foundUsernameElement, username, displayNames[username]);
+              if (updated) {
+                foundUsernameElement.setAttribute(PROCESSED_MARKER, 'true');
+              }
+            });
+          }
+        }
+        
+        // Fetch the display name if we don't have it yet
+        if (!displayNames[username]) {
+          fetchDisplayName(username);
+        }
+        
+        break; // Stop looking for containers
+      }
+      
+      container = container.parentElement;
+      level++;
+    }
+    
+    // Even if we didn't find a text element, still update the avatar alt text
+    if (!container || level >= maxLevels) {
+      if (displayNames[username]) {
+        img.alt = displayNames[username];
+        img.setAttribute(PROCESSED_MARKER, 'true');
+      } else {
+        registerElement(username, (displayName) => {
+          img.alt = displayName;
+          img.setAttribute(PROCESSED_MARKER, 'true');
+        });
+        fetchDisplayName(username);
+      }
+    }
+  });
+  
+  // Also process any standalone username references that might not have avatars
+  // This is a fallback for edge cases
+  processStandaloneUsernames(root);
+}
+
+// Fallback function to process usernames that might not have associated avatars
+function processStandaloneUsernames(root) {
+  if (!(root instanceof Element)) return;
+  
+  // Look for elements that might contain usernames but weren't caught by avatar processing
+  // Be more conservative here to avoid false positives
+  const selector = 'a[href^="/"]:not([href*="/"])[href]:not([' + PROCESSED_MARKER + '])';
+  let links = [];
+  
+  if (root.matches && root.matches(selector)) {
+    links.push(root);
+  }
+  links.push(...Array.from(root.querySelectorAll(selector)));
+  
+  links.forEach(link => {
+    const href = link.getAttribute('href');
+    const match = href.match(/^\/([^\/?]+)\/?$/);
+    if (match) {
+      const username = match[1];
+      
+      // Skip org links and bot accounts
+      if (username.includes('[bot]') || link.href.includes('/orgs/')) {
+        return;
+      }
+      
+      // Check if the link text is the username
+      const linkText = link.textContent.trim();
+      if (linkText === username || linkText === `@${username}`) {
+        if (displayNames[username]) {
+          const updated = updateTextNodes(link, username, displayNames[username]);
+          if (updated) {
+            link.setAttribute(PROCESSED_MARKER, 'true');
+          }
+        } else {
+          registerElement(username, () => {
+            const updated = updateTextNodes(link, username, displayNames[username]);
+            if (updated) {
+              link.setAttribute(PROCESSED_MARKER, 'true');
+            }
+          });
+          fetchDisplayName(username);
+        }
+      }
     }
   });
 }
